@@ -3,15 +3,16 @@ const MONTH = 30.4 * 864e5;
 const months = (s, e) => Math.max(1, Math.round(((e ? Date.parse(e) : Date.now()) - Date.parse(s)) / MONTH));
 const PROF = { BEGINNER: 1, INTERMEDIATE: 2, ADVANCED: 3, EXPERT: 4 };
 export const hue = (str) => { let h = 7; for (const c of str) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
-export const CELL = 6, STREET = 2, PLAZA = 10;
+export const CELL = 4, STREET = 1.2, PLAZA = 5;
+const K = 0.62; // footprint scale: compact city
 
 // How an item becomes a building, per district. One footprint cell per item;
 // height/width carry the data. Items stay in the order received.
 const SHAPES = {
-  financial: (e) => ({ w: 3, d: 3, h: Math.min(24, 3 + months(e.startDate, e.endDate) / 6), current: !e.endDate, label: `${e.role} · ${e.company}` }),
-  campus: (e) => ({ w: 4.5, d: 4.5, h: Math.min(6, 2 + months(e.startDate, e.endDate) / 18), current: !e.endDate, label: `${e.degree} · ${e.institution}` }),
-  leisure: (s) => ({ w: 1.2 + PROF[s.proficiency] * 0.8, d: 1.2 + PROF[s.proficiency] * 0.8, h: 1 + PROF[s.proficiency] * 0.5, label: s.name, group: s.category }),
-  industrial: (p) => ({ w: 5, d: 3, h: Math.min(10, 2 + months(p.startDate, p.endDate) / 8), current: !p.endDate, chimney: true, label: p.name }),
+  financial: (e) => ({ w: 3 * K, d: 3 * K, h: Math.min(16, 2.5 + months(e.startDate, e.endDate) / 8), current: !e.endDate, label: `${e.role} · ${e.company}` }),
+  campus: (e) => ({ w: 4.5 * K, d: 4.5 * K, h: Math.min(4, 1.5 + months(e.startDate, e.endDate) / 24), current: !e.endDate, label: `${e.degree} · ${e.institution}` }),
+  leisure: (s) => ({ w: (1.2 + PROF[s.proficiency] * 0.8) * K, d: (1.2 + PROF[s.proficiency] * 0.8) * K, h: 0.8 + PROF[s.proficiency] * 0.4, label: s.name, group: s.category }),
+  industrial: (p) => ({ w: 5 * K, d: 3 * K, h: Math.min(7, 1.5 + months(p.startDate, p.endDate) / 10), current: !p.endDate, chimney: true, label: p.name }),
 };
 const SOURCES = { financial: 'experiences', campus: 'education', leisure: 'skills', industrial: 'projects' };
 // Avenue direction per district (unit vectors); a fifth, "others", takes the diagonal.
@@ -39,7 +40,7 @@ export function planCity(cv) {
   const rmax = Math.max(0, ...sizes.map((z) => Math.max(z.width, z.depth) / 2));
   for (const { name, dx, dz, width, depth, shapes, cols, cell } of sizes) {
     const half = (Math.abs(dx) > Math.abs(dz) ? width : depth) / 2;
-    const reach = PLAZA + 8 + rmax + half; // grows with the data
+    const reach = PLAZA + 2.5 + rmax + half; // grows with the data
     const cx = dx * reach, cz = dz * reach;
     const buildings = shapes.map((s, k) => {
       const c = k % cols, r = Math.floor(k / cols);
