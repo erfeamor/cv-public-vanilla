@@ -1,7 +1,7 @@
 // SPIKE (T-411, round 2): compact city, global view first, drag = orbit, hover tooltip (mouse) /
 // always-on labels (touch), click a district = travel there, Escape or Overview = back.
 import * as THREE from 'three';
-import { planCity } from './plan.js';
+import { planCity, toWorld } from './plan.js';
 import { fake } from './data.js';
 
 const qs = new URLSearchParams(location.search);
@@ -20,40 +20,40 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(800, 800), new THREE.MeshL
 ground.rotation.x = -Math.PI / 2; scene.add(ground);
 
 const pickable = []; // meshes that map to a district
-const plaza = new THREE.Mesh(new THREE.CylinderGeometry(plan.plaza.size, plan.plaza.size, 0.2, 32), new THREE.MeshLambertMaterial({ color: 0xe8dcc0 }));
-plaza.userData.district = 'center'; scene.add(plaza); pickable.push(plaza);
-const tower = new THREE.Mesh(new THREE.BoxGeometry(2.6, 6, 2.6), new THREE.MeshLambertMaterial({ color: 0xcf6a4e }));
-tower.position.y = 3; tower.userData.district = 'center'; scene.add(tower); pickable.push(tower);
-
-const roadMat = new THREE.MeshLambertMaterial({ color: 0x555b63 });
-const targets = [{ name: 'center', x: 0, z: 0, size: 12, top: 7 }];
-let extent = plan.plaza.size;
-for (const d of plan.districts) {
-  const [, [x, z]] = d.avenue; const len = Math.hypot(x, z);
-  const road = new THREE.Mesh(new THREE.BoxGeometry(2, 0.1, len), roadMat);
-  road.position.set(x / 2, 0.05, z / 2); road.rotation.y = Math.atan2(x, z); scene.add(road);
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(d.width + 2, 0.12, d.depth + 2), new THREE.MeshLambertMaterial({ color: 0xb8c4b0 }));
-  pad.position.set(d.cx, 0.06, d.cz); pad.userData.district = d.name; scene.add(pad); pickable.push(pad);
-  const top = Math.max(...d.buildings.map((b) => b.h));
-  targets.push({ name: d.name, x: d.cx, z: d.cz, size: Math.max(d.width, d.depth) / 2 + 5, top, count: d.buildings.length });
-  extent = Math.max(extent, Math.hypot(d.cx, d.cz) + Math.max(d.width, d.depth) / 2 + 2);
-}
-const overview = { name: 'overview', x: 0, z: 0, size: 30 };
-targets.unshift(overview);
-
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+// gable: triangle section (x span, y apex), ridge along z, base on y=0, unit size
+const gable = (() => { const sh = new THREE.Shape(); sh.moveTo(-0.5, 0); sh.lineTo(0.5, 0); sh.lineTo(0, 1); sh.closePath();
+  const g = new THREE.ExtrudeGeometry(sh, { depth: 1, bevelEnabled: false }); g.translate(0, 0, -0.5); return g; })();
+const mat = (c) => new THREE.MeshLambertMaterial({ color: c });
+const padMat = mat(0xb8c4b0), roadMat = mat(0x555b63);
+const names = ['center', 'financial', 'campus', 'leisure', 'industrial'];
+const targets = [{ name: 'overview', x: 0, z: 0, size: 30 }];
 const picks = [];
-const unit = new THREE.BoxGeometry(1, 1, 1);
+let extent = plan.size / 2;
+const dummy = new THREE.Object3D(), parent = new THREE.Matrix4(), local = new THREE.Matrix4(), world = new THREE.Matrix4(), col = new THREE.Color();
 for (const d of plan.districts) {
-  const mesh = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial({ color: 0xffffff }), d.buildings.length);
-  const m = new THREE.Matrix4(), c = new THREE.Color();
-  d.buildings.forEach((b, i) => {
-    m.compose(new THREE.Vector3(b.x, b.h / 2, b.z), new THREE.Quaternion(), new THREE.Vector3(b.w, b.h, b.d));
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.setHSL(b.hue / 360, b.current ? 0.85 : 0.5, b.current ? 0.5 : 0.58));
-    picks.push({ mesh, i, b, district: d.name });
-  });
-  mesh.userData.district = d.name; scene.add(mesh); pickable.push(mesh);
+  const g = new THREE.Group(); g.position.set(d.base[0], 0, d.base[1]); g.rotation.y = d.theta; g.updateMatrixWorld(true); scene.add(g);
+  parent.copy(g.matrixWorld);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(d.pad.w, 0.12, d.pad.l), padMat); pad.position.set(d.pad.x, 0.06, d.pad.z); pad.userData.district = d.name; g.add(pad); pickable.push(pad);
+  for (const r of d.roads) { const m = new THREE.Mesh(new THREE.BoxGeometry(r.w, 0.06, r.l), roadMat); m.position.set(r.x, 0.14, r.z); g.add(m); }
+  // parts per building kind: body + roof pieces, each an InstancedMesh with `per` instances per building
+  const B = d.buildings, parts = [];
+  const part = (geo, color, per, fn) => { const mesh = new THREE.InstancedMesh(geo, mat(0xffffff), B.length * per); mesh.userData.district = d.name; mesh.userData.per = per;
+    B.forEach((b, i) => { for (let j = 0; j < per; j++) { const o = fn(b, j); dummy.position.set(...o.p); dummy.rotation.set(0, o.ry ?? 0, 0); dummy.scale.set(...o.s); dummy.updateMatrix(); world.multiplyMatrices(parent, dummy.matrix); mesh.setMatrixAt(i * per + j, world); mesh.setColorAt(i * per + j, color(b)); } });
+    scene.add(mesh); pickable.push(mesh); parts.push(mesh); return mesh; };
+  const body = (b) => col.clone().setHSL(b.hue / 360, b.current ? 0.8 : 0.45, b.current ? 0.5 : 0.62);
+  const dark = (b) => col.clone().setHSL(b.hue / 360, 0.35, 0.36);
+  part(unitBox, body, 1, (b) => ({ p: [b.lx, b.h / 2 + 0.12, b.lz], s: [b.w, b.h, b.d] }));
+  if (d.buildings.some((b) => b.kind === 'house')) part(gable, () => col.clone().setHex(0xb5483a), 1, (b) => ({ p: [b.lx, b.h + 0.12, b.lz], s: [b.w * 1.15, 0.9, b.d * 1.1] }));
+  if (d.buildings.some((b) => b.kind === 'flat')) part(unitBox, dark, 1, (b) => ({ p: [b.lx, b.h + 0.18, b.lz], s: [b.w * 1.12, 0.12, b.d * 1.12] }));
+  if (d.buildings.some((b) => b.kind === 'factory')) part(gable, dark, 3, (b, j) => ({ p: [b.lx, b.h + 0.12, b.lz - b.d / 2 + (j + 0.5) * (b.d / 3)], ry: Math.PI / 2, s: [b.d / 3, 0.7, b.w] }));
+  B.forEach((b, i) => picks.push({ district: d.name, b, parts, i }));
+  const tg = { name: d.name, x: d.base[0] + (Math.cos(d.theta) * d.labelAt[0] + Math.sin(d.theta) * d.labelAt[1]), z: d.base[1] + (-Math.sin(d.theta) * d.labelAt[0] + Math.cos(d.theta) * d.labelAt[1]),
+    size: Math.max(d.pad.w, d.pad.l) / 2 + 4, top: d.top, count: d.count };
+  targets.push(tg);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const [cx, cz] = toWorld(d, d.pad.x + sx * d.pad.w / 2, d.pad.z + sz * d.pad.l / 2); extent = Math.max(extent, Math.hypot(cx, cz)); }
 }
+const overview = targets[0];
 
 // ---- camera: orthographic, isometric, orbiting a look-at point ----
 const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000);
@@ -84,7 +84,7 @@ function pick(x, y) {
   const hit = ray.intersectObjects(pickable)[0];
   if (!hit) return null;
   const district = hit.object.userData.district;
-  const b = hit.object.isInstancedMesh ? picks.find((q) => q.mesh === hit.object && q.i === hit.instanceId)?.b : null;
+  const b = hit.object.isInstancedMesh ? picks.find((q) => q.parts.includes(hit.object) && q.i === Math.floor(hit.instanceId / hit.object.userData.per) && q.district === hit.object.userData.district)?.b : null;
   return { district, b };
 }
 let down = null;
